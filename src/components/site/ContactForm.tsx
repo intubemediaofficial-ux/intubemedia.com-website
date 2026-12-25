@@ -3,7 +3,7 @@ import { CheckCircle2, Send } from 'lucide-react';
 import { api } from '../../utils/api';
 import { companyServices } from '../../data/company';
 
-const emptyForm = { name: '', phone: '', email: '', service: '', message: '' };
+const emptyForm = { name: '', phone: '', email: '', service: '', message: '', website: '' };
 const inputClass =
   'w-full rounded-xl border border-coal-200 bg-coal-100/60 px-4 py-3.5 text-sm text-coal placeholder:text-coal-400 outline-none transition focus:border-accent focus:bg-white focus:ring-4 focus:ring-accent/15';
 
@@ -35,17 +35,17 @@ export default function ContactForm() {
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block">
           <span className="mb-1.5 block font-display text-sm font-semibold uppercase tracking-[0.08em] text-coal">Full name *</span>
-          <input required value={form.name} onChange={update('name')} className={inputClass} placeholder="Your name" autoComplete="name" />
+          <input required minLength={2} maxLength={120} value={form.name} onChange={update('name')} className={inputClass} placeholder="Your name" autoComplete="name" />
         </label>
         <label className="block">
           <span className="mb-1.5 block font-display text-sm font-semibold uppercase tracking-[0.08em] text-coal">Phone *</span>
-          <input required type="tel" value={form.phone} onChange={update('phone')} className={inputClass} placeholder="+91" autoComplete="tel" />
+          <input required type="tel" maxLength={40} value={form.phone} onChange={update('phone')} className={inputClass} placeholder="+91" autoComplete="tel" />
         </label>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block">
           <span className="mb-1.5 block font-display text-sm font-semibold uppercase tracking-[0.08em] text-coal">Email *</span>
-          <input required type="email" value={form.email} onChange={update('email')} className={inputClass} placeholder="you@example.com" autoComplete="email" />
+          <input required type="email" maxLength={200} value={form.email} onChange={update('email')} className={inputClass} placeholder="you@example.com" autoComplete="email" />
         </label>
         <label className="block">
           <span className="mb-1.5 block font-display text-sm font-semibold uppercase tracking-[0.08em] text-coal">I'm interested in</span>
@@ -61,8 +61,9 @@ export default function ContactForm() {
       </div>
       <label className="block">
         <span className="mb-1.5 block font-display text-sm font-semibold uppercase tracking-[0.08em] text-coal">Message</span>
-        <textarea rows={5} value={form.message} onChange={update('message')} className={`${inputClass} resize-none`} placeholder="Tell us about your music, channel or project" />
+        <textarea rows={5} maxLength={4000} value={form.message} onChange={update('message')} className={`${inputClass} resize-none`} placeholder="Tell us about your music, channel or project" />
       </label>
+      <input type="text" tabIndex={-1} autoComplete="off" value={form.website} onChange={update('website')} className="hidden" aria-hidden="true" />
 
       {status && (
         <p role="status" className={`flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium ${status.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>

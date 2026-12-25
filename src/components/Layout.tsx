@@ -10,7 +10,12 @@ export default function Layout() {
   useEffect(() => {
     if (hash) {
       requestAnimationFrame(() => {
-        document.querySelector(hash)?.scrollIntoView({ behavior: 'smooth' });
+        try {
+          const id = decodeURIComponent(hash.slice(1));
+          if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+        } catch {
+          // Ignore malformed hash fragments
+        }
       });
       return;
     }

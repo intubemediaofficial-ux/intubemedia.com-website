@@ -23,6 +23,7 @@ from app.auth import (
 from app.database import get_db
 from app.mailer import send_email
 from app.otp import OTP_MAX_ATTEMPTS, OTP_MINUTES, generate_otp, hash_otp, otp_expiry, otp_matches
+from app.security import client_ip, rate_limiter
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -42,10 +43,7 @@ def _site_url() -> str:
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    return client_ip(request)
 
 
 def _verify_turnstile_sync(token: str, ip: str) -> bool:
@@ -138,6 +136,8 @@ class PartnerApplication(BaseModel):
 @router.post("/api/partner/apply", status_code=status.HTTP_201_CREATED)
 async def apply_for_partnership(req: PartnerApplication, request: Request, db=Depends(get_db)):
     ok = {"message": "Application received. Our team will review it and reply by email."}
+    ip = _client_ip(request)
+    rate_limiter.check("partner_apply", ip, limit=5, window_seconds=3600)
     if req.website:
         return ok
     email = req.email.strip().lower()
@@ -145,7 +145,6 @@ async def apply_for_partnership(req: PartnerApplication, request: Request, db=De
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
     if not req.consent:
         raise HTTPException(status_code=400, detail="Please agree to be contacted about this application")
-    ip = _client_ip(request)
     await verify_turnstile(req.turnstile_token, ip)
 
     recent = await (await db.execute(
@@ -185,9 +184,10 @@ async def apply_for_partnership(req: PartnerApplication, request: Request, db=De
         f'<td style="padding:6px 0;color:#fff;white-space:pre-wrap">{escape(v) or "—"}</td></tr>'
         for k, v in fields.items()
     )
+    safe_name = re.sub(r"[\r\n]+", " ", fields["full_name"])
     await _safe_send(
         _notify_recipients(),
-        f"New partner application: {fields['full_name']}",
+        f"New partner application: {safe_name}",
         _email_shell(
             "New partner application",
             f'<table style="font-size:14px;border-collapse:collapse">{rows}</table>'
@@ -229,7 +229,9 @@ class PartnerReset(BaseModel):
 
 @router.post("/api/partner/login")
 async def partner_login(req: PartnerLogin, request: Request, db=Depends(get_db)):
-    await verify_turnstile(req.turnstile_token, _client_ip(request))
+    ip = _client_ip(request)
+    rate_limiter.check("partner_login", ip, limit=10, window_seconds=900)
+    await verify_turnstile(req.turnstile_token, ip)
     user = await (await db.execute(
         "SELECT * FROM partner_users WHERE lower(email) = lower(?)", (req.email.strip(),)
     )).fetchone()
@@ -239,14 +241,21 @@ async def partner_login(req: PartnerLogin, request: Request, db=Depends(get_db))
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your partner access is not active")
     await db.execute("UPDATE partner_users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?", (user["id"],))
     await db.commit()
-    token = create_access_token({"sub": user["email"], "pid": user["id"], "role": "partner"})
+    token = create_access_token({
+        "sub": user["email"],
+        "pid": user["id"],
+        "role": "partner",
+        "tv": user["token_version"],
+    })
     return {"token": token, "name": user["name"], "email": user["email"]}
 
 
 @router.post("/api/partner/forgot-password", status_code=status.HTTP_202_ACCEPTED)
 async def partner_forgot_password(req: PartnerForgot, request: Request, db=Depends(get_db)):
     generic = {"message": "If this email belongs to an approved partner, a 6-digit code has been sent to it."}
-    await verify_turnstile(req.turnstile_token, _client_ip(request))
+    ip = _client_ip(request)
+    rate_limiter.check("partner_forgot", ip, limit=5, window_seconds=900)
+    await verify_turnstile(req.turnstile_token, ip)
     user = await (await db.execute(
         "SELECT * FROM partner_users WHERE lower(email) = lower(?) AND is_active = 1", (req.email.strip(),)
     )).fetchone()
@@ -282,7 +291,8 @@ async def partner_forgot_password(req: PartnerForgot, request: Request, db=Depen
 
 
 @router.post("/api/partner/reset-password")
-async def partner_reset_password(req: PartnerReset, db=Depends(get_db)):
+async def partner_reset_password(req: PartnerReset, request: Request, db=Depends(get_db)):
+    rate_limiter.check("partner_reset", _client_ip(request), limit=10, window_seconds=900)
     _validate_partner_password(req.new_password)
     now = datetime.now(timezone.utc).isoformat()
     if req.otp:
@@ -330,7 +340,7 @@ async def partner_reset_password(req: PartnerReset, db=Depends(get_db)):
         await db.commit()
         raise HTTPException(status_code=400, detail="This code or link has already been used")
     await db.execute(
-        "UPDATE partner_users SET password_hash = ? WHERE id = ?",
+        "UPDATE partner_users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
         (hash_password(req.new_password), token["partner_user_id"]),
     )
     await db.execute(
@@ -436,7 +446,8 @@ async def reject_application(app_id: int, req: ReviewRequest, admin=Depends(get_
         (req.note, app_id),
     )
     await db.execute(
-        "UPDATE partner_users SET is_active = 0 WHERE lower(email) = lower(?)", (application["email"],)
+        "UPDATE partner_users SET is_active = 0, token_version = token_version + 1 WHERE lower(email) = lower(?)",
+        (application["email"],),
     )
     await db.commit()
     return {"message": "Application rejected"}

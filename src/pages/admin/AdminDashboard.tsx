@@ -69,7 +69,7 @@ export default function AdminDashboard() {
             <p className="text-gray-400 text-sm">Customize website colors, fonts & branding</p>
           </div>
         </Link>
-        <Link to="/" target="_blank" className="bg-white/5 border border-white/10 rounded-2xl p-6 hover:bg-white/10 transition-colors flex items-center gap-4">
+        <Link to="/" target="_blank" rel="noopener noreferrer" className="bg-white/5 border border-white/10 rounded-2xl p-6 hover:bg-white/10 transition-colors flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-600 to-teal-400 flex items-center justify-center">
             <BarChart3 className="w-6 h-6 text-white" />
           </div>

@@ -151,9 +151,9 @@ export default function AdminPages() {
                 {page.is_active ? 'Active' : 'Inactive'}
               </span>
               <a
-                href={`/pages/${page.slug}`}
+                href={`/pages/${encodeURIComponent(page.slug)}`}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-gray-400 hover:text-cyan-400 p-1"
                 aria-label={`View ${page.title}`}
               >

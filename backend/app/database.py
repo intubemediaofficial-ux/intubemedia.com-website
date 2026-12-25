@@ -167,6 +167,10 @@ async def init_db():
             columns = {row[1] for row in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
             if "attempts" not in columns:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        for table in ("admin_users", "partner_users"):
+            columns = {row[1] for row in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
+            if "token_version" not in columns:
+                await db.execute(f"ALTER TABLE {table} ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
         await db.commit()
 
         # Seed default admin if not exists

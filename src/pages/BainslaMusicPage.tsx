@@ -88,7 +88,7 @@ export default function BainslaMusicPage() {
               <a
                 href="https://bainslamusic.com/"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-8 py-3.5 font-semibold text-ink transition hover:bg-white/90"
               >
                 Visit Official Website <ExternalLink className="h-5 w-5" />

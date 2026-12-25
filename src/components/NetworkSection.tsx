@@ -118,7 +118,7 @@ export default function NetworkSection() {
                 <a
                   href="https://bainslamusic.com/"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-ink-700/5 px-6 py-3 text-sm font-semibold text-white transition hover:bg-ink-700/10"
                 >
                   Visit Website <ExternalLink className="h-4 w-4" />
@@ -195,7 +195,7 @@ export default function NetworkSection() {
                 <a
                   href="https://bainslamusic.com/"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-brand px-7 py-3.5 font-semibold text-white transition hover:brightness-110"
                 >
                   Visit Bainsla Music <ExternalLink className="h-5 w-5" />

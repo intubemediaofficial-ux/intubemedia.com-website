@@ -89,6 +89,9 @@ export function parseHeroSlides(raw: string | undefined): HeroSlide[] {
 }
 
 export function resolveImage(src: string, apiUrl: string): string {
-  if (src.startsWith('/uploads/')) return `${apiUrl}${src}`;
-  return src;
+  const trimmed = (src || '').trim();
+  if (!trimmed || trimmed.startsWith('//')) return defaultHeroSlides[0].image;
+  if (trimmed.startsWith('/uploads/')) return `${apiUrl}${trimmed}`;
+  if (/^https?:\/\//i.test(trimmed) || !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return trimmed;
+  return defaultHeroSlides[0].image;
 }

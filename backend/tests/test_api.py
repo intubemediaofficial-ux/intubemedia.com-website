@@ -16,10 +16,12 @@ os.environ["ADMIN_INITIAL_PASSWORD"] = "InitialPass123!"
 os.environ["PUBLIC_SITE_URL"] = "https://intubemedia.com"
 
 from app.main import app
+from app.security import rate_limiter
 
 
 class AdminApiTest(unittest.TestCase):
     def setUp(self):
+        rate_limiter.clear()
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
         login = self.client.post(
@@ -214,6 +216,11 @@ class AdminApiTest(unittest.TestCase):
             ).status_code,
             200,
         )
+        self.assertEqual(
+            self.client.get("/api/dashboard", headers=self.headers).status_code,
+            401,
+            "old token is revoked after password change",
+        )
         unknown_forgot = self.client.post(
             "/api/auth/forgot-password",
             json={"identifier": "missing@example.com"},
@@ -241,21 +248,58 @@ class AdminApiTest(unittest.TestCase):
         self.assertEqual(reset(code, "short").status_code, 400)
         self.assertEqual(reset(code).status_code, 200)
         self.assertEqual(reset(code, "AnotherPassword123!").status_code, 400, "code is single use")
+        new_login = self.client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "ResetPassword123!"},
+        )
+        self.assertEqual(new_login.status_code, 200)
+        new_headers = {"Authorization": f"Bearer {new_login.json()['token']}"}
+
+        self.assertEqual(self.client.delete(f"/api/services/{service_id}", headers=new_headers).status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/packages/{package_id}", headers=new_headers).status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/pages/{page_id}", headers=new_headers).status_code, 200)
+        self.assertEqual(
+            self.client.delete(f"/api/contact-submissions/{submission_id}", headers=new_headers).status_code,
+            200,
+        )
+        # Restore initial password so subsequent tests in the same suite can log in
         self.assertEqual(
             self.client.post(
-                "/api/auth/login",
-                json={"username": "admin", "password": "ResetPassword123!"},
+                "/api/auth/change-password",
+                headers=new_headers,
+                json={"old_password": "ResetPassword123!", "new_password": "InitialPass123!"},
             ).status_code,
             200,
         )
 
-        self.assertEqual(self.client.delete(f"/api/services/{service_id}", headers=self.headers).status_code, 200)
-        self.assertEqual(self.client.delete(f"/api/packages/{package_id}", headers=self.headers).status_code, 200)
-        self.assertEqual(self.client.delete(f"/api/pages/{page_id}", headers=self.headers).status_code, 200)
+    def test_security_hardening(self):
+        # Admin-only read endpoints reject unauthenticated callers
+        for path in ("/api/services", "/api/packages", "/api/pages", "/api/theme"):
+            self.assertEqual(self.client.get(path).status_code, 401, f"{path} must require auth")
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+
+        # Contact form honeypot silently drops bot submissions & validates email
         self.assertEqual(
-            self.client.delete(f"/api/contact-submissions/{submission_id}", headers=self.headers).status_code,
+            self.client.post("/api/contact", json={"name": "Bot", "email": "bot@example.com", "website": "http://spam"}).status_code,
             200,
         )
+        self.assertEqual(
+            self.client.post("/api/contact", json={"name": "Bad", "email": "not-an-email"}).status_code,
+            400,
+        )
+
+        # Security headers present on responses
+        health = self.client.get("/healthz")
+        self.assertEqual(health.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(health.headers.get("x-frame-options"), "DENY")
+
+        # Rate limiter blocks repeated failed admin logins
+        rate_limiter.clear()
+        for _ in range(10):
+            res = self.client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+            self.assertEqual(res.status_code, 401)
+        blocked = self.client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+        self.assertEqual(blocked.status_code, 429)
 
     def test_admin_allowlist_and_otp_limits(self):
         import sqlite3
