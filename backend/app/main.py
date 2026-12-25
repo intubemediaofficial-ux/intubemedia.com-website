@@ -3,15 +3,17 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 
 from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 
 from app.database import get_db, init_db
 from app.auth import (
+    DEFAULT_INSECURE_SECRET,
     create_access_token,
     get_current_admin,
     hash_password,
@@ -23,12 +25,26 @@ from app.auth import (
 from app.mailer import send_password_otp_email
 from app.otp import OTP_MAX_ATTEMPTS, generate_otp, hash_otp, otp_expiry, otp_matches
 from app.partners import router as partners_router
+from app.security import client_ip, rate_limiter
 from app.uploads import router as uploads_router
 
-app = FastAPI(title="Intube Media Admin API")
+IS_PRODUCTION = os.environ.get("ENVIRONMENT") == "production"
+app = FastAPI(
+    title="Intube Media Admin API",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
 logger = logging.getLogger(__name__)
 app.include_router(partners_router)
 app.include_router(uploads_router)
+
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+THEME_KEY_PATTERN = re.compile(r"^[a-z0-9_]{1,64}$")
+SERVICE_COLUMNS = frozenset({"slug", "title", "icon", "color", "section", "tagline", "description", "meta_title", "meta_description", "sort_order", "is_active"})
+SERVICE_ITEM_COLUMNS = frozenset({"icon", "name", "description", "sort_order", "is_active"})
+PACKAGE_COLUMNS = frozenset({"name", "tagline", "color", "is_popular", "features", "sort_order", "is_active"})
+PAGE_COLUMNS = frozenset({"slug", "title", "content", "meta_title", "meta_description", "is_active"})
 
 allowed_origins = [
     origin.strip()
@@ -47,8 +63,12 @@ app.add_middleware(
 )
 
 @app.middleware("http")
-async def disable_api_caching(request: Request, call_next):
+async def security_and_cache_headers(request: Request, call_next):
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -66,6 +86,9 @@ async def startup():
         missing_settings = [name for name in required_settings if not os.environ.get(name)]
         if missing_settings:
             raise RuntimeError(f"Missing production settings: {', '.join(missing_settings)}")
+        jwt_secret = os.environ.get("JWT_SECRET", "")
+        if len(jwt_secret) < 32 or jwt_secret == DEFAULT_INSECURE_SECRET:
+            raise RuntimeError("JWT_SECRET must be at least 32 characters and not the default secret")
     await init_db()
 
 @app.get("/healthz")
@@ -92,10 +115,11 @@ class ResetPasswordRequest(BaseModel):
     otp: str = ""
 
 @app.post("/api/auth/login")
-async def login(req: LoginRequest, db=Depends(get_db)):
+async def login(req: LoginRequest, request: Request, db=Depends(get_db)):
+    rate_limiter.check("admin_login", client_ip(request), limit=10, window_seconds=900)
     cursor = await db.execute(
         "SELECT * FROM admin_users WHERE lower(username) = lower(?) OR lower(email) = lower(?)",
-        (req.username, req.username),
+        (req.username.strip(), req.username.strip()),
     )
     user = await cursor.fetchone()
     if (
@@ -110,7 +134,12 @@ async def login(req: LoginRequest, db=Depends(get_db)):
             (hash_password(req.password), user["id"]),
         )
         await db.commit()
-    token = create_access_token({"sub": user["username"], "id": user["id"], "email": user["email"].lower()})
+    token = create_access_token({
+        "sub": user["username"],
+        "id": user["id"],
+        "email": user["email"].lower(),
+        "tv": user["token_version"],
+    })
     return {"token": token, "username": user["username"]}
 
 @app.post("/api/auth/change-password")
@@ -123,7 +152,10 @@ async def change_password(req: ChangePasswordRequest, admin=Depends(get_current_
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     validate_password(req.new_password)
     new_hash = hash_password(req.new_password)
-    await db.execute("UPDATE admin_users SET password_hash = ? WHERE id = ?", (new_hash, admin["id"]))
+    await db.execute(
+        "UPDATE admin_users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+        (new_hash, admin["id"]),
+    )
     await db.execute(
         "UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE admin_user_id = ? AND used_at IS NULL",
         (admin["id"],),
@@ -132,7 +164,8 @@ async def change_password(req: ChangePasswordRequest, admin=Depends(get_current_
     return {"message": "Password updated"}
 
 @app.post("/api/auth/forgot-password", status_code=status.HTTP_202_ACCEPTED)
-async def forgot_password(req: ForgotPasswordRequest, db=Depends(get_db)):
+async def forgot_password(req: ForgotPasswordRequest, request: Request, db=Depends(get_db)):
+    rate_limiter.check("admin_forgot", client_ip(request), limit=5, window_seconds=900)
     generic_response = {
         "message": "If the account exists, a 6-digit code has been sent to its email."
     }
@@ -184,7 +217,8 @@ async def _find_admin(db, identifier: str):
 
 
 @app.post("/api/auth/reset-password")
-async def reset_password(req: ResetPasswordRequest, db=Depends(get_db)):
+async def reset_password(req: ResetPasswordRequest, request: Request, db=Depends(get_db)):
+    rate_limiter.check("admin_reset", client_ip(request), limit=10, window_seconds=900)
     validate_password(req.new_password)
     now = datetime.now(timezone.utc).isoformat()
     if req.otp:
@@ -237,7 +271,7 @@ async def reset_password(req: ResetPasswordRequest, db=Depends(get_db)):
         await db.commit()
         raise HTTPException(status_code=400, detail="The code is invalid or has expired")
     await db.execute(
-        "UPDATE admin_users SET password_hash = ? WHERE id = ?",
+        "UPDATE admin_users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
         (hash_password(req.new_password), token["admin_user_id"]),
     )
     await db.execute(
@@ -287,7 +321,7 @@ class ServiceUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 @app.get("/api/services")
-async def list_services(db=Depends(get_db)):
+async def list_services(admin=Depends(get_current_admin), db=Depends(get_db)):
     cursor = await db.execute("SELECT * FROM services ORDER BY sort_order, id")
     rows = await cursor.fetchall()
     services = []
@@ -323,7 +357,7 @@ async def list_public_services(db=Depends(get_db)):
     return services
 
 @app.get("/api/services/{service_id}")
-async def get_service(service_id: int, db=Depends(get_db)):
+async def get_service(service_id: int, admin=Depends(get_current_admin), db=Depends(get_db)):
     cursor = await db.execute("SELECT * FROM services WHERE id = ?", (service_id,))
     row = await cursor.fetchone()
     if not row:
@@ -350,7 +384,7 @@ async def create_service(req: ServiceCreate, admin=Depends(get_current_admin), d
 
 @app.put("/api/services/{service_id}")
 async def update_service(service_id: int, req: ServiceUpdate, admin=Depends(get_current_admin), db=Depends(get_db)):
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updates = {k: v for k, v in req.model_dump().items() if v is not None and k in SERVICE_COLUMNS}
     if "is_active" in updates:
         updates["is_active"] = int(updates["is_active"])
     if not updates:
@@ -398,7 +432,7 @@ async def create_service_item(req: ServiceItemCreate, admin=Depends(get_current_
 
 @app.put("/api/service-items/{item_id}")
 async def update_service_item(item_id: int, req: ServiceItemUpdate, admin=Depends(get_current_admin), db=Depends(get_db)):
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updates = {k: v for k, v in req.model_dump().items() if v is not None and k in SERVICE_ITEM_COLUMNS}
     if "is_active" in updates:
         updates["is_active"] = int(updates["is_active"])
     if not updates:
@@ -436,7 +470,7 @@ class PackageUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 @app.get("/api/packages")
-async def list_packages(db=Depends(get_db)):
+async def list_packages(admin=Depends(get_current_admin), db=Depends(get_db)):
     cursor = await db.execute("SELECT * FROM packages ORDER BY sort_order, id")
     rows = await cursor.fetchall()
     result = []
@@ -476,7 +510,7 @@ async def create_package(req: PackageCreate, admin=Depends(get_current_admin), d
 
 @app.put("/api/packages/{package_id}")
 async def update_package(package_id: int, req: PackageUpdate, admin=Depends(get_current_admin), db=Depends(get_db)):
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updates = {k: v for k, v in req.model_dump().items() if v is not None and k in PACKAGE_COLUMNS}
     if "is_popular" in updates:
         updates["is_popular"] = int(updates["is_popular"])
     if "is_active" in updates:
@@ -500,17 +534,24 @@ async def delete_package(package_id: int, admin=Depends(get_current_admin), db=D
 # ─── Contact Submissions ────────────────────────────────
 
 class ContactSubmission(BaseModel):
-    name: str
-    phone: str = ""
-    email: str = ""
-    service: str = ""
-    message: str = ""
+    name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=200)
+    service: str = Field(default="", max_length=120)
+    message: str = Field(default="", max_length=4000)
+    website: str = ""
 
 @app.post("/api/contact")
-async def submit_contact(req: ContactSubmission, db=Depends(get_db)):
+async def submit_contact(req: ContactSubmission, request: Request, db=Depends(get_db)):
+    rate_limiter.check("contact", client_ip(request), limit=5, window_seconds=900)
+    if req.website:
+        return {"message": "Thank you! We will contact you soon."}
+    email = req.email.strip()
+    if email and not EMAIL_PATTERN.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
     await db.execute(
         "INSERT INTO contact_submissions (name, phone, email, service, message) VALUES (?, ?, ?, ?, ?)",
-        (req.name, req.phone, req.email, req.service, req.message)
+        (req.name.strip(), req.phone.strip(), email, req.service.strip(), req.message.strip())
     )
     await db.commit()
     return {"message": "Thank you! We will contact you soon."}
@@ -539,18 +580,28 @@ class ThemeUpdate(BaseModel):
     settings: dict[str, str]
 
 @app.get("/api/theme")
-async def get_theme(db=Depends(get_db)):
+async def get_theme(admin=Depends(get_current_admin), db=Depends(get_db)):
+    return await _read_theme(db)
+
+async def _read_theme(db):
     cursor = await db.execute("SELECT key, value FROM theme_settings")
     rows = await cursor.fetchall()
     return {row["key"]: row["value"] for row in rows}
 
 @app.get("/api/public/theme")
 async def get_public_theme(db=Depends(get_db)):
-    return await get_theme(db)
+    return await _read_theme(db)
 
 @app.put("/api/theme")
 async def update_theme(req: ThemeUpdate, admin=Depends(get_current_admin), db=Depends(get_db)):
+    if len(req.settings) > 100:
+        raise HTTPException(status_code=400, detail="Too many settings in one update")
     for key, value in req.settings.items():
+        if not THEME_KEY_PATTERN.match(key):
+            raise HTTPException(status_code=400, detail=f"Invalid setting key: {key}")
+        max_len = 50_000 if key == "hero_slides" else 4000
+        if len(value) > max_len:
+            raise HTTPException(status_code=400, detail=f"Value too long for {key}")
         await db.execute(
             "INSERT INTO theme_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP",
             (key, value, value)
@@ -577,12 +628,12 @@ class PageUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 @app.get("/api/pages")
-async def list_pages(db=Depends(get_db)):
+async def list_pages(admin=Depends(get_current_admin), db=Depends(get_db)):
     cursor = await db.execute("SELECT * FROM pages ORDER BY id")
     return [dict(r) for r in await cursor.fetchall()]
 
 @app.get("/api/pages/{slug}")
-async def get_page(slug: str, db=Depends(get_db)):
+async def get_page(slug: str, admin=Depends(get_current_admin), db=Depends(get_db)):
     cursor = await db.execute("SELECT * FROM pages WHERE slug = ?", (slug,))
     row = await cursor.fetchone()
     if not row:
@@ -613,7 +664,7 @@ async def create_page(req: PageCreate, admin=Depends(get_current_admin), db=Depe
 
 @app.put("/api/pages/{page_id}")
 async def update_page(page_id: int, req: PageUpdate, admin=Depends(get_current_admin), db=Depends(get_db)):
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updates = {k: v for k, v in req.model_dump().items() if v is not None and k in PAGE_COLUMNS}
     if "is_active" in updates:
         updates["is_active"] = int(updates["is_active"])
     if not updates:

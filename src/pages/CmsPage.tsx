@@ -19,7 +19,7 @@ export default function CmsPage() {
 
   useEffect(() => {
     setLoading(true);
-    api.get(`/api/public/pages/${slug}`)
+    api.get(`/api/public/pages/${encodeURIComponent(slug || '')}`)
       .then((data) => setPage(data))
       .catch(() => setPage(null))
       .finally(() => setLoading(false));

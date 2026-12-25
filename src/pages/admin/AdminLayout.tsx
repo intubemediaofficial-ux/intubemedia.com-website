@@ -25,16 +25,20 @@ export default function AdminLayout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [username, setUsername] = useState('');
+  const [verified, setVerified] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem('admin_token');
     if (!token) {
-      navigate('/admin/login');
+      navigate('/admin/login', { replace: true });
       return;
     }
-    api.get('/api/auth/me').then(d => setUsername(d.username)).catch(() => {
+    api.get('/api/auth/me').then(d => {
+      setUsername(d.username);
+      setVerified(true);
+    }).catch(() => {
       localStorage.removeItem('admin_token');
-      navigate('/admin/login');
+      navigate('/admin/login', { replace: true });
     });
   }, [navigate]);
 
@@ -46,6 +50,14 @@ export default function AdminLayout() {
     localStorage.removeItem('admin_token');
     navigate('/admin/login');
   };
+
+  if (!verified) {
+    return (
+      <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center">
+        <div className="text-sm text-gray-400">Verifying session...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gray-950 text-white flex">
@@ -107,7 +119,7 @@ export default function AdminLayout() {
             {sidebarOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
           <div className="flex-1" />
-          <Link to="/" className="text-sm text-gray-400 hover:text-white transition-colors" target="_blank">
+          <Link to="/" className="text-sm text-gray-400 hover:text-white transition-colors" target="_blank" rel="noopener noreferrer">
             View Website →
           </Link>
         </header>

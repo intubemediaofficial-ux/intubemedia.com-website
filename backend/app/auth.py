@@ -7,7 +7,10 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-SECRET_KEY = os.environ.get("JWT_SECRET", "intube-media-secret-key-change-in-production")
+from app.database import get_db
+
+DEFAULT_INSECURE_SECRET = "intube-media-secret-key-change-in-production"
+SECRET_KEY = os.environ.get("JWT_SECRET", DEFAULT_INSECURE_SECRET)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 PASSWORD_HASH_ITERATIONS = 310000
@@ -97,7 +100,10 @@ def decode_token(token: str) -> dict:
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
-async def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+async def get_current_admin(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db=Depends(get_db),
+) -> dict:
     payload = decode_token(credentials.credentials)
     if (
         not payload.get("id")
@@ -106,10 +112,33 @@ async def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(
         or not is_admin_email(payload.get("email"))
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    row = await (
+        await db.execute(
+            "SELECT id, email, token_version FROM admin_users WHERE id = ?",
+            (payload["id"],),
+        )
+    ).fetchone()
+    if (
+        not row
+        or not is_admin_email(row["email"])
+        or payload.get("tv") != row["token_version"]
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     return payload
 
-async def get_current_partner(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+async def get_current_partner(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db=Depends(get_db),
+) -> dict:
     payload = decode_token(credentials.credentials)
     if payload.get("role") != "partner" or not payload.get("pid"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    row = await (
+        await db.execute(
+            "SELECT id, is_active, token_version FROM partner_users WHERE id = ?",
+            (payload["pid"],),
+        )
+    ).fetchone()
+    if not row or not row["is_active"] or payload.get("tv") != row["token_version"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     return payload

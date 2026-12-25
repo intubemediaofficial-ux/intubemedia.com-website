@@ -5,17 +5,20 @@ export const API_URL = import.meta.env.VITE_API_URL || (
 async function request(path: string, options: RequestInit = {}) {
   const token = localStorage.getItem('admin_token');
   const publicAuthPaths = ['/api/auth/login', '/api/auth/forgot-password', '/api/auth/reset-password'];
+  const isPublicEndpoint = path.startsWith('/api/public/') || path === '/api/contact' || publicAuthPaths.includes(path);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string> || {}),
   };
-  if (token) {
+  if (token && !isPublicEndpoint) {
     headers['Authorization'] = `Bearer ${token}`;
   }
   const res = await fetch(`${API_URL}${path}`, { ...options, headers });
-  if (res.status === 401 && token && !publicAuthPaths.includes(path)) {
+  if (res.status === 401 && token && !isPublicEndpoint) {
     localStorage.removeItem('admin_token');
-    window.location.href = '/admin/login';
+    if (window.location.pathname.startsWith('/admin')) {
+      window.location.href = '/admin/login';
+    }
     throw new Error('Unauthorized');
   }
   if (!res.ok) {

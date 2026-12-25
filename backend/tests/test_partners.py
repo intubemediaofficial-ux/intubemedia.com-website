@@ -17,6 +17,7 @@ os.environ.setdefault("ADMIN_INITIAL_PASSWORD", "InitialPass123!")
 os.environ.setdefault("PUBLIC_SITE_URL", "https://intubemedia.com")
 
 from app.main import app
+from app.security import rate_limiter
 
 APPLICATION = {
     "full_name": "Test Artist",
@@ -36,6 +37,7 @@ APPLICATION = {
 
 class PartnerFlowTest(unittest.TestCase):
     def setUp(self):
+        rate_limiter.clear()
         self.ctx = TestClient(app)
         self.client = self.ctx.__enter__()
         login = self.client.post("/api/auth/login", json={"username": "admin", "password": "InitialPass123!"})
